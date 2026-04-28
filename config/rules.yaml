@@ -1,0 +1,556 @@
+# ============================================================================
+# Relevant Priors Classification Rules
+# ----------------------------------------------------------------------------
+# All classification knowledge lives in this file. The Python code is a pure
+# interpreter for these rules. Editing keywords or adjacency without touching
+# code is the supported workflow.
+#
+# Audit policy: every rule should be defensible on clinical grounds before
+# being defended on data. Rules that are net-positive on the public split but
+# clinically dubious are rejected because they are likely to flip on unseen
+# vocabularies. Precision numbers below were measured on the public split via
+# the per-pair ablation in scorer.py; treat them as informative, not gospel.
+# ============================================================================
+
+# --- Scoring Thresholds ---
+# The score function is effectively binary: any compatible region overlap
+# (direct, adjacent, or whole-body) is relevant. The two non-zero scores are
+# kept for readability and to surface intent at the call site.
+thresholds:
+  relevant: 0.55
+  direct_overlap_score: 0.90
+  adjacent_score: 0.70
+
+# --- Modality Extraction Rules ---
+# Order matters: first match wins. Place specific patterns ahead of generic
+# ones (e.g. "PET/CT" before "CT").
+modality_rules:
+  - modality: PET
+    patterns: ["PET/CT", "PET-CT", "PETCT", "PET CT", " PET "]
+  - modality: ECHO
+    patterns: [" ECHO ", "ECHO ", "ECHOCARDIOG", " TTE ", " TEE ", "TRANSTHORAC", "TRANSESOPH", "DOBUTAMINE"]
+  - modality: MAMMO
+    patterns: [" MAM ", "MAM ", "MAMMO", "MAMMOG", "MAMMOGRAPHY", "3D MAMMO", "AVMA ", "SCREENER W", "STANDARD SCREENING", "DIGITAL SCREENER", "COMBOHD"]
+  - modality: DXA
+    patterns: [" DXA", " DEXA", "BONE DENSITY"]
+  - modality: NM
+    patterns: [" NM ", "NM ", "NMMYO", "NUCLEAR", " SPECT", "MYO PERF", "THYROID UPTAKE", "BONE SCAN", "PUL PERF", "PULMONARY PERF"]
+  - modality: MRI
+    patterns: ["MRI ", "MRI/", " MR ", "MR ", " MRA ", " MRCP"]
+  - modality: CT
+    patterns: ["CT ", " CT ", "CT/", "CTA ", " CTA ", " FFR"]
+  - modality: US
+    patterns: ["US ", " US ", "ULTRASOUND", "SONOGR", " SONO ", "DOPPLER", "DUPLEX"]
+  - modality: XR
+    patterns: ["XR ", " XR ", "X-RAY", "RADIOGRAPH", "VIEW", "PORTABLE", "SCOLIOSIS"]
+  - modality: FL
+    patterns: ["FLUORO", " FL "]
+  - modality: ANGIO
+    patterns: ["ANGIO", "ARTERIOGRAM", "VENOGRAM"]
+  - modality: PROCEDURE
+    patterns: ["BIOPSY", "DRAIN", "GUIDED FNA", "THORACENTESIS", "PARACENTESIS", "INJECTION", "ASPIRAT"]
+  - modality: EEG
+    patterns: [" EEG", "ELECTROENCEPH"]
+
+# --- Modality Compatibility Matrix ---
+# Symmetric by construction; config validation enforces this at load time.
+# "compatible" means the modality pair *can* be relevant when the body region
+# matches; it does not by itself imply relevance.
+modality_compatibility:
+  CT:        [CT, MRI, PET, NM, XR, ANGIO, FL, PROCEDURE, ECHO, US, EEG]
+  MRI:       [CT, MRI, US, PET, NM, ANGIO, FL, PROCEDURE, MAMMO, ECHO, EEG, XR]
+  XR:        [CT, XR, FL, MRI, PROCEDURE, NM, ECHO, ANGIO]
+  US:        [US, MRI, CT, MAMMO, PROCEDURE, NM, ANGIO, ECHO]
+  MAMMO:     [MAMMO, US, MRI, NM]
+  DXA:       [DXA]
+  NM:        [CT, MRI, NM, PET, XR, US, ECHO, EEG, MAMMO]
+  PET:       [CT, MRI, NM, PET, EEG]
+  ECHO:      [CT, MRI, ECHO, NM, XR, US]
+  FL:        [CT, MRI, XR, FL]
+  ANGIO:     [CT, MRI, ANGIO, XR, US]
+  PROCEDURE: [CT, MRI, XR, US, PROCEDURE]
+  EEG:       [CT, MRI, EEG, NM, PET]
+  UNKNOWN:   [CT, MRI, XR, US, NM, PET, ECHO, FL, ANGIO, PROCEDURE, MAMMO, DXA, EEG, UNKNOWN]
+
+# --- Body Region Taxonomy ---
+# Keywords are matched as substrings of the space-padded, uppercased
+# description. Order keywords from most-specific to least-specific to avoid
+# collisions; the parser's exclude_patterns mechanism handles the few cases
+# where a keyword would otherwise produce a false hit.
+body_regions:
+  brain:
+    keywords:
+      - " BRAIN"
+      - " HEAD "
+      - " HEAD/"
+      - "HEAD/"
+      - "HEAD^"
+      - "HEAD("
+      - " SKULL"
+      - " ORBIT"
+      - " SELLAR"
+      - " PITUITARY"
+      - " INTRACRANIAL"
+      - " STROKE"
+      - " CEREBR"
+      - " IAC "
+      - " SELLA"
+      - " CVA"
+    # CRANIAL excluded because it collides with TRANSCRANIAL (vascular).
+    # PERFUSION excluded because it collides with pulmonary perfusion.
+    # HEAD AND NECK excluded so soft-tissue neck studies do not light brain.
+    exclude_patterns:
+      - "HEAD AND NECK"
+      - "HEAD/NECK"
+
+  neuro:
+    keywords:
+      - " EEG"
+      - "ELECTROENCEPH"
+
+  neck:
+    keywords:
+      - " NECK"
+      - " THYROID"
+      - " PARATHYROID"
+      - " SALIVARY"
+      - " PAROTID"
+      - " LARYNX"
+      - " PHARYNX"
+      - "SOFT TISSUE NECK"
+      - "HEAD AND NECK"
+      - "HEAD/NECK"
+
+  carotid:
+    keywords:
+      - "CAROTID"
+      # 'CAROTIID' is an observed typo in the public vocabulary; cheap to
+      # carry and harmless if absent on other vocabularies.
+      - "CAROTIID"
+
+  chest:
+    keywords:
+      - " CHEST"
+      - " LUNG"
+      - " PULMON"
+      - " THORAX"
+      - " PLEURAL"
+      - " MEDIASTIN"
+      - " RIB "
+      - " RIBS"
+      - " V/Q"
+      - " THORACENTESIS"
+      - " PUL PERF"
+      - "PULMONARY PERF"
+      - " STERNUM"
+      - "CTA-CHEST"
+      - "CTA CHEST"
+      - " CAP("            # CAP = Chest/Abdomen/Pelvis combined imaging
+
+  cardiac:
+    keywords:
+      - " CARDIAC"
+      - " CORONARY"
+      - " MYOCARDIAL"
+      - " MYO "
+      - "NMMYO"
+      - "NMCARDIAC"
+      - " ECHO "
+      - " TTE"
+      - " TEE "
+      - " PERICARDIAL"
+      - "ECHOCARDIOG"
+      - " DOBUTAMINE"
+      - " FFR "
+      - " FFR"
+      - "FRACTIONAL FLOW"
+      - "CORONARY CALC"
+      - "CT ANGIO CORONARY"
+      - "CORONARY ARTERY"
+
+  breast:
+    keywords:
+      - " BREAST"
+      - " MAM "
+      - "MAM "
+      - " MAMMO"
+      - "MAMMO"
+      - "MAMMOGRAPHY"
+      - " TOMO "
+      - "W TOMO"
+      - "W/TOMO"
+      - " AVMA"
+      - "STANDARD SCREENING"
+      - "SCREENER W CAD"
+      - "DIGITAL SCREENER"
+      - "COMBOHD"
+      - "ULTRASOUND BILAT SCREEN"
+      - "ULTRASOUND BILAT DIAG"
+      - " R2 MAMMOGRAPHY"
+      - "MAM/TOMO"
+      - "LYMPHOCNT BREAST"
+      - "DX DIGITAL"
+      - "SEED LOCALIZATION"
+      - "DX BILATERAL COMBO"
+      - "POST BX"
+      - "DIAG TARGET"
+      - "DIAG COMP"
+      - "LYMPH NODE BIOPSY"
+
+  abdomen:
+    # NOTE: BARIUM and COOKIE SWALLOW are intentionally NOT here — those are
+    # upper-GI/esophageal studies and live under 'gi' instead.
+    keywords:
+      - " ABDOM"
+      - " ABD/"
+      - " ABD "
+      - " ABD_"
+      - "ABD_PEL"
+      - "ABD/PEL"
+      - "ABD/PELVIS"
+      - "ABD^"
+      - "ABDOMEN^"
+      - "ABDOMEN "
+      - " LIVER"
+      - " HEPATIC"
+      - " HEPATO"
+      - " PANCREA"
+      - " SPLEEN"
+      - " SPLENIC"
+      - " GALLBLADDER"
+      - " BILIARY"
+      - " BOWEL"
+      - " COLON"
+      - " RECTUM"
+      - " RECTAL"
+      - " GASTRIC"
+      - " GI SERIES"
+      - "CHOLANGIOGR"
+      - " MRCP"
+      - " ENTEROGRAPHY"
+      - " APPENDIC"
+      - " MESENTERY"
+      - " SMALL BOWEL"
+      - " PERITONEAL"
+      - "RETROPERITONEAL"
+      - "ABD1V"
+      - " CAP("
+      - " PARACENTESIS"
+      - " UROGRAM"
+      - " LOOPOGRAM"
+      - "ABDLD"
+
+  pelvis:
+    keywords:
+      - " PELVIS"
+      - " PELVIC"
+      - " UTERUS"
+      - " UTERINE"
+      - " OVARY"
+      - " OVARIAN"
+      - " ENDOMETRI"
+      - " CERVIX "
+      - " VAGIN"
+      - " ENDOVAGINAL"
+      - " TRANSVAGINAL"
+      - "PELVIC"
+      - " BLADDER"
+      - " PLV "
+      - "CT PLV"
+      - "HYSTEROGRAM"
+      - "ABD_PEL"
+      - "ABD/PEL"
+      - "ABD/PELVIS"
+      - " CAP("
+
+  kidney:
+    keywords:
+      - " KIDNEY"
+      - " RENAL"
+      - " NEPHRO"
+      - "RENAL COLIC"
+
+  prostate:
+    keywords:
+      - " PROSTATE"
+
+  scrotal:
+    keywords:
+      - " SCROTUM"
+      - " SCROTAL"
+      - " TESTICULAR"
+      - " TESTIS"
+      - " TESTICLE"
+
+  spine_c:
+    keywords:
+      - "CERVICAL SPINE"
+      - "CERV SPINE"
+      - "C-SPINE"
+      - " C SPINE"
+      - "CERVICAL CORD"
+      - " CERVICL "          # observed misspelling
+      - "SPINE^CERVICAL"
+      - "SPINE CERVICAL"
+      - "SPINE, CERVICAL"
+    # Bare ' CERVICAL' is intentionally excluded because it collides with
+    # ' CERVIX' / ' CERVICAL CANCER' (pelvis context).
+
+  spine_t:
+    keywords:
+      - "THORACIC SPINE"
+      - "T-SPINE"
+      - " T SPINE"
+      - "THORACIC CORD"
+      - "SPINE^THORACIC"
+      - "SPINE, THORACIC"
+      - "SPINE THORACIC"
+      - " SCOLIOSIS"          # scoliosis surveys image the full spine
+
+  spine_l:
+    keywords:
+      - " LUMBAR"
+      - "LUMBOSACRAL"
+      - "L-SPINE"
+      - " L SPINE"
+      - "SPINE^LUMBAR"
+      - "SPINE, LUMBAR"
+      - "SPINE LUMBAR"
+      - " SCOLIOSIS"
+
+  spine_s:
+    keywords:
+      - " SACRUM"
+      - " SACRAL"
+      - " COCCYX"
+      - " SI JOINT"
+      - "SACROILIAC"
+
+  shoulder:
+    keywords:
+      - " SHOULDER"
+      - " HUMERUS"
+      - "UPPR RGT EXTREM"
+      - "UPPR LFT EXTREM"
+      - "UPPER EXTREM"
+      - "UPR EXTREM"
+      - " CLAVICLE"
+
+  elbow:
+    keywords: [" ELBOW"]
+
+  wrist:
+    keywords: [" WRIST"]
+
+  hand:
+    keywords: [" HAND ", " HAND,", " FINGER", " THUMB", " FOREARM"]
+
+  hip:
+    keywords: [" HIP ", " HIP,", "HIP,", " FEMUR", " FEMORAL"]
+
+  knee:
+    keywords: [" KNEE", " PATELL"]
+
+  ankle:
+    keywords: [" ANKLE", " ACHILLES"]
+
+  foot:
+    keywords:
+      - " FOOT"
+      - " FEET"
+      - " TOE "
+      - " TOE("
+      - "TOE("
+      - " CALCANEUS"
+      - " HALLUX"
+      - " PLANTAR"
+
+  leg:
+    keywords:
+      - " TIBIA"
+      - " FIBULA"
+      - " LE LT"
+      - " LE RT"
+      - " LE "
+      - "LOWER EXTREM"
+      - "LOWER RGT EXTREM"
+      - "LOWER LEFT EXTREM"
+      - "LOWER LFT EXTREM"
+      - "CT LOWER"
+
+  vascular_leg:
+    keywords:
+      - "VENOUS DOPPLER"
+      - "VENOUS IMAGING"
+      - "ARTERIAL IMAGING"
+      - "ARTERIAL STUDY"
+      - "ARTERIAL FLOW"
+      - " ABI "
+      - "CLAUDICATION"
+      - "VAS VENOUS DOPPLER LE"
+      - "VENOUS EXTREMITY"
+      - "VENOUS STUDY"
+
+  vascular_head:
+    keywords:
+      - "TRANSCRANIAL DOPPLER"
+      - "VAS TRANSCRANIAL"
+
+  wholebody:
+    keywords:
+      - "SKULL TO THIGH"
+      - "SKULL-TO-THIGH"
+      - "SKULLTHIGH"
+      - "WHOLE BODY PET"
+      - "TOTAL BODY PET"
+      - "SKULLBASE_TO_MID"
+      - "HEADNECK_BODY"
+
+  bone_density:
+    keywords:
+      - "BONE DENSITY"
+      - " DEXA"
+      - " DXA"
+
+  bone_scan:
+    keywords:
+      - "BONE SCAN"
+      - "NM BONE"
+
+  gi:
+    keywords:
+      - " ESOPHAG"
+      - " SWALLOW"
+      - "COOKIE SWALLOW"
+      - "MODIFIED BARIUM"
+      - "BARIUM"
+      - " GI SERIES"
+
+  sinus:
+    keywords:
+      - " SINUS"
+      - "MAXFACIAL"
+      - "MAXILLOFACIAL"
+
+# --- Region Adjacency Pairs (unconditional) ---
+# A pair is included only when (a) the relationship is clinically routine and
+# (b) per-pair precision on the public split is high enough that a small
+# vocabulary shift on a held-out split is unlikely to flip the sign.
+# Pairs that were close to a coin flip (~50% precision) were dropped because
+# they offer no robust signal and add private-split downside risk.
+adjacent_regions:
+  - [abdomen, kidney]         # clinically routine; 64% precision
+  - [carotid, neck]           # carotid is a sub-region of neck soft tissue
+  - [vascular_head, brain]    # transcranial Doppler is a brain-vascular study
+
+# --- Conditional Adjacency Pairs (modality-gated) ---
+# These adjacencies fire only when both studies have a modality in the
+# allow-list. Conditional gating is used where the same anatomic adjacency is
+# clinically reasonable for some modalities but not others (e.g. a CT-coronary
+# vs CT-chest pair is routine; an ECHO vs CT-chest pair often is not).
+conditional_adjacent_regions:
+  - pair: [cardiac, chest]
+    require_modalities: [CT, MRI, PET]
+  - pair: [spine_t, chest]
+    require_modalities: [CT, MRI]
+  - pair: [spine_t, spine_l]
+    require_modalities: [CT, MRI]
+  - pair: [gi, chest]
+    require_modalities: [CT, MRI, XR, FL]   # esophagram vs chest CT/XR
+  # Bone-scan partners are gated to cross-sectional / nuclear modalities:
+  # a plain chest film or a liver-MRI is rarely co-read with a bone scan,
+  # but a chest CT or staging PET frequently is.
+  - pair: [bone_scan, chest]
+    require_modalities: [CT, MRI, PET, NM]
+  - pair: [bone_scan, abdomen]
+    require_modalities: [CT, PET, NM]
+
+# --- Whole-body PET/CT Relevant Regions ---
+# A whole-body study (e.g. PET/CT skull-to-thigh) is read as relevant to any
+# study that images one of these regions. Bone scans are intentionally
+# included: oncology staging routinely cross-references the two. The list
+# excludes regions that share a name with a whole-body study but are not
+# typical co-reads (gi, carotid).
+wholebody_relevant_regions:
+  - chest
+  - brain
+  - abdomen
+  - pelvis
+  - kidney
+  - neck
+  - spine_c
+  - spine_t
+  - spine_l
+  - prostate
+  - sinus
+  - bone_scan
+
+# --- Bone Scan Relevant Regions ---
+# A bone-scan partner that lives here is unconditionally relevant; partners
+# that need a modality gate live in ``conditional_adjacent_regions`` above.
+# Spine partners stay here because both XR and CT/MRI spine studies are
+# routinely co-read with a bone scan in oncology workups.
+bone_scan_relevant_regions:
+  - spine_c
+  - spine_t
+  - spine_l
+  - wholebody
+
+# --- Unilateral Regions ---
+# For these regions a left/right conflict makes the prior irrelevant.
+unilateral_regions:
+  - breast
+  - shoulder
+  - elbow
+  - wrist
+  - hand
+  - hip
+  - knee
+  - ankle
+  - foot
+  - leg
+  - vascular_leg
+
+# --- Laterality Extraction Patterns ---
+laterality_patterns:
+  right:
+    - " RIGHT "
+    - " RIGHT,"
+    - " RT "
+    - " RT,"
+    - " RT."
+    - " RT-"
+    - "-RT "
+    - " RUQ "
+    - " RLQ "
+    - ",RT "
+    - " RIGHT-"
+    - ",RIGHT "
+    - " RGT "
+    - " RGT,"
+    - "UNI RGT"
+    - "UNI RIGHT"
+  left:
+    - " LEFT "
+    - " LEFT,"
+    - " LT "
+    - " LT,"
+    - " LT."
+    - " LT-"
+    - "-LT "
+    - " LUQ "
+    - " LLQ "
+    - ",LT "
+    - " LEFT-"
+    - ",LEFT "
+    - " LFT "
+    - " LFT,"
+    - "UNI LFT"
+    - "UNI LEFT"
+  bilateral:
+    - " BILATERAL"
+    - " BILAT "
+    - " BILATERALLY"
+    - " BI "
+    - " BOTH "
+    - " BIL "
