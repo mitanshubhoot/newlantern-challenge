@@ -61,10 +61,53 @@ def build_truth_lookup(data: dict) -> dict[tuple[str, str], bool]:
     }
 
 
+def _audit_truth_coverage(
+    data: dict, truth: dict[tuple[str, str], bool]
+) -> list[tuple[str, str]]:
+    """Return (case_id, study_id) pairs that have no truth row.
+
+    Any non-empty result is a denominator-integrity bug: either the data
+    file is missing labels, or the truth array doesn't match the cases.
+    Surfacing it explicitly keeps the reported accuracy honest.
+    """
+    missing: list[tuple[str, str]] = []
+    for case in data["cases"]:
+        for prior in case["prior_studies"]:
+            key = (case["case_id"], prior["study_id"])
+            if key not in truth:
+                missing.append(key)
+    return missing
+
+
 def run_full_eval(
-    engine: RuleEngine, data: dict, truth: dict[tuple[str, str], bool]
+    engine: RuleEngine,
+    data: dict,
+    truth: dict[tuple[str, str], bool],
+    *,
+    strict: bool = True,
 ) -> dict[str, Any]:
-    """Run predictions on the full public split and return detailed results."""
+    """Run predictions on the full public split and return detailed results.
+
+    By default this is *strict*: if any (case_id, study_id) prior in
+    ``data["cases"]`` has no truth row, we raise ``ValueError`` immediately
+    rather than silently dropping it from the denominator. That keeps the
+    reported accuracy comparable across config changes.
+
+    Pass ``strict=False`` only if you have a deliberate reason to evaluate
+    on a subset (e.g. debugging a partial labels file). The number of
+    skipped priors is then reported in the ``missing_truth`` field.
+    """
+    missing_truth = _audit_truth_coverage(data, truth)
+    if missing_truth and strict:
+        sample = ", ".join(f"{c}/{s}" for c, s in missing_truth[:5])
+        raise ValueError(
+            f"Truth file is missing labels for {len(missing_truth)} priors "
+            f"out of {sum(len(c['prior_studies']) for c in data['cases'])} "
+            f"in the cases array. Examples: {sample}. "
+            "Pass strict=False to evaluate on the labelled subset only."
+        )
+
+    skipped = 0
     correct = incorrect = tp = fp = tn = fn = 0
     false_positives: list[tuple[str, str, str, str]] = []
     false_negatives: list[tuple[str, str, str, str]] = []
@@ -77,6 +120,10 @@ def run_full_eval(
             )
             actual = truth.get((case["case_id"], prior["study_id"]))
             if actual is None:
+                # Only reachable in non-strict mode (we returned above
+                # otherwise). Counted explicitly so the caller can verify
+                # the denominator.
+                skipped += 1
                 continue
 
             if predicted == actual:
@@ -113,6 +160,8 @@ def run_full_eval(
         "recall": tp / (tp + fn) if (tp + fn) else 0.0,
         "false_positives": false_positives,
         "false_negatives": false_negatives,
+        "skipped_no_truth": skipped,
+        "missing_truth_count": len(missing_truth),
     }
 
 
@@ -147,6 +196,13 @@ def print_full_report(results: dict[str, Any], coverage: dict[str, Any]) -> None
     print(f"Accuracy:   {results['accuracy']:.4f} ({results['accuracy']*100:.2f}%)")
     print(f"Correct:    {results['correct']:,} / {results['total']:,}")
     print(f"Incorrect:  {results['incorrect']:,}")
+    if results.get("skipped_no_truth"):
+        # Only reachable in non-strict mode. Strict mode raises before
+        # we ever get here, so seeing this means the user opted in.
+        print(
+            f"Skipped:    {results['skipped_no_truth']:,} priors had no truth row "
+            f"(missing in truth file: {results['missing_truth_count']:,})"
+        )
     print()
     print("Confusion Matrix:")
     print(f"  TP (predicted relevant, actually relevant):     {results['tp']:,}")
@@ -198,13 +254,26 @@ def run_grouped_cv(
     truth: dict[tuple[str, str], bool],
     n_folds: int = 5,
     seed: int = 42,
+    *,
+    strict: bool = True,
 ) -> dict[str, Any]:
     """Run grouped k-fold CV with patients held out by ``patient_id``.
 
     Patients are partitioned into ``n_folds`` disjoint groups; each fold's
     accuracy is computed on its held-out patients only. This guarantees no
     single patient appears in both rule-tuning and validation sides.
+
+    Like :func:`run_full_eval`, this is *strict* by default: missing truth
+    rows raise ``ValueError`` rather than getting silently skipped.
     """
+    missing_truth = _audit_truth_coverage(data, truth)
+    if missing_truth and strict:
+        raise ValueError(
+            f"Truth file is missing labels for {len(missing_truth)} priors. "
+            "CV results would silently drop them; pass strict=False to "
+            "score the labelled subset only."
+        )
+
     patient_cases: defaultdict[str, list] = defaultdict(list)
     for case in data["cases"]:
         patient_cases[case["patient_id"]].append(case)
@@ -280,13 +349,26 @@ def run_robustness(
     truth: dict[tuple[str, str], bool],
     n_perturbations: int = 3,
     seed: int = 42,
+    *,
+    strict: bool = True,
 ) -> dict[str, Any]:
     """Light perturbation test: rephrasings/abbreviation swaps.
 
     The goal is not to model the private split, but to surface rules that
     are unduly sensitive to trivial vocabulary variation (e.g. ``WO`` vs
     ``WITHOUT``).
+
+    Like :func:`run_full_eval`, this is *strict* by default: missing truth
+    rows raise ``ValueError`` rather than getting silently skipped.
     """
+    missing_truth = _audit_truth_coverage(data, truth)
+    if missing_truth and strict:
+        raise ValueError(
+            f"Truth file is missing labels for {len(missing_truth)} priors. "
+            "Robustness results would silently drop them; pass strict=False "
+            "to evaluate the labelled subset only."
+        )
+
     rng = random.Random(seed)
     engine = RuleEngine(config)
 
@@ -361,31 +443,47 @@ def main() -> None:
     parser.add_argument("--folds", type=int, default=5, help="Number of CV folds")
     parser.add_argument("--data", type=str, default=None, help="Path to eval JSON")
     parser.add_argument("--config", type=str, default=None, help="Path to rules.yaml")
+    parser.add_argument(
+        "--no-strict",
+        action="store_true",
+        help=(
+            "Allow priors with no truth row to be silently skipped "
+            "(default: fail loudly if any are missing)."
+        ),
+    )
     args = parser.parse_args()
+
+    strict = not args.no_strict
 
     config_path = Path(args.config) if args.config else None
     config = load_config(config_path)
 
     data = load_eval_data(args.data)
     truth = build_truth_lookup(data)
-    print(f"Loaded {len(data['cases'])} cases, {len(truth)} labeled priors")
+    total_priors = sum(len(c["prior_studies"]) for c in data["cases"])
+    print(
+        f"Loaded {len(data['cases'])} cases, {total_priors} priors, "
+        f"{len(truth)} truth rows"
+    )
 
     if args.mode in ("full", "all"):
         engine = RuleEngine(config)
-        results = run_full_eval(engine, data, truth)
+        results = run_full_eval(engine, data, truth, strict=strict)
         coverage = run_coverage_audit(data, config["body_regions"], config["modality_rules"])
         print_full_report(results, coverage)
 
     if args.mode in ("cv", "all"):
         print()
         print("Running grouped k-fold CV...")
-        cv_results = run_grouped_cv(config, data, truth, n_folds=args.folds)
+        cv_results = run_grouped_cv(
+            config, data, truth, n_folds=args.folds, strict=strict
+        )
         print_cv_report(cv_results)
 
     if args.mode in ("robustness", "all"):
         print()
         print("Running robustness tests...")
-        rob_results = run_robustness(config, data, truth)
+        rob_results = run_robustness(config, data, truth, strict=strict)
         print_robustness_report(rob_results)
 
 

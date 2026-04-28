@@ -16,7 +16,12 @@ from app.main import app
 
 @pytest.fixture
 def client():
-    return TestClient(app)
+    # ``with TestClient(app)`` is required so that FastAPI's lifespan
+    # (which builds the engine, cache, and settings) actually runs. A
+    # bare ``TestClient(app)`` skips lifespan and would leave
+    # ``app.state.predictor`` unset.
+    with TestClient(app) as c:
+        yield c
 
 
 VALID_PAYLOAD = {
@@ -125,6 +130,32 @@ class TestPredictEndpoint:
         payload["future_field"] = {"foo": 1}
         response = client.post("/predict", json=payload)
         assert response.status_code == 200
+
+    def test_invalid_study_date_returns_422(self, client):
+        # study_date is typed as datetime.date — Pydantic must reject a
+        # non-ISO string with 422 rather than letting it through silently.
+        bad = {
+            "cases": [
+                {
+                    "case_id": "1",
+                    "current_study": {
+                        "study_id": "1",
+                        "study_description": "CT CHEST",
+                        "study_date": "not-a-date",
+                    },
+                    "prior_studies": [],
+                }
+            ]
+        }
+        response = client.post("/predict", json=bad)
+        assert response.status_code == 422
+
+    def test_invalid_generated_at_returns_422(self, client):
+        # generated_at is typed as datetime — bogus values must 422.
+        bad = dict(VALID_PAYLOAD)
+        bad["generated_at"] = "yesterday"
+        response = client.post("/predict", json=bad)
+        assert response.status_code == 422
 
 
 class TestHealthEndpoint:

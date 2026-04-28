@@ -3,10 +3,25 @@ Pydantic models matching the public API contract.
 
 Every field that crosses the wire is declared and typed here, so the API
 surface is in one place and FastAPI can return RFC-compliant 422s for
-malformed input.
+malformed input — including malformed dates.
+
+Design notes:
+
+* ``study_date`` is typed as ``datetime.date``. Pydantic v2 will coerce
+  ISO-8601 ``YYYY-MM-DD`` strings to ``date`` objects, and reject anything
+  that does not parse as a 422.
+* ``generated_at`` is typed as ``datetime.datetime``. Pydantic v2 accepts
+  ISO-8601 timestamps including the trailing ``Z`` UTC suffix.
+* The date fields are part of the contract but intentionally not consumed
+  in inference (see ``rule_engine`` for the rationale). Strict typing here
+  is purely a wire-level guarantee.
+* ``model_config = ConfigDict(extra="ignore")`` lets evaluators add new
+  top-level fields in the future without breaking existing endpoints.
 """
 
 from __future__ import annotations
+
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict
 
@@ -14,15 +29,15 @@ from pydantic import BaseModel, ConfigDict
 class StudyInfo(BaseModel):
     """A single radiology study (current or prior).
 
-    ``study_date`` is part of the contract and is parsed/validated, but it
-    is not consumed during inference. See ``rule_engine`` for the rationale.
+    ``study_date`` is parsed and validated as a calendar date, but it is
+    not consumed during inference.
     """
 
     model_config = ConfigDict(extra="ignore")
 
     study_id: str
     study_description: str
-    study_date: str
+    study_date: date
 
 
 class CaseRequest(BaseModel):
@@ -38,13 +53,17 @@ class CaseRequest(BaseModel):
 
 
 class PredictRequest(BaseModel):
-    """Top-level request body for ``POST /predict``."""
+    """Top-level request body for ``POST /predict``.
+
+    ``generated_at`` is parsed as a datetime (ISO-8601, ``Z`` suffix
+    accepted) but is not consumed in inference.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     challenge_id: str | None = None
     schema_version: int | None = None
-    generated_at: str | None = None
+    generated_at: datetime | None = None
     cases: list[CaseRequest]
 
 
